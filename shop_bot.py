@@ -51,8 +51,10 @@ INSTALL_TEXT = (
     "\U0001F4B3 Muddatli to'lov shartlari\n\n"
     "Muddatli to'lov hozircha faqat MacBooklar uchun.\n\n"
     "• Mahsulot narxining 50% i oldindan to'lanadi.\n"
-    "• Qolgan summa 3 oydan 8 oygacha teng bo'lib to'lanadi.\n"
-    "• Har bir oy uchun mahsulot narxining 6% i ustama qo'shiladi.\n\n"
+    "• Qolgan summa oylarga teng bo'lib to'lanadi.\n"
+    "• Har bir oy uchun mahsulot narxining 6% i ustama qo'shiladi.\n"
+    "• Muddat: eng kami 3 oy, eng ko'pi 8 oy.\n"
+    "• ⚠️ Oylik to'lov muddatida qilinmasa va oldindan ogohlantirilmasa, MacBook bloklanadi.\n\n"
     "Misol — $2000 lik MacBook, 3 oyga:\n"
     "• Oldindan (50%): $1000\n"
     "• Ustama: har oy 6% × 3 oy = narxning 18% i = $360\n"
@@ -372,7 +374,7 @@ def parse_price(text):
 
 def months_kb(price):
     p = webapp.plan()
-    nums = list(range(p["min"], p["max"] + 1)) or [3]
+    nums = list(range(p["min"], p["max"] + 1)) or list(range(3, 9))
     rows, row = [], []
     for mo in nums:
         row.append(InlineKeyboardButton(text="%d oy" % mo, callback_data="calc:%g:%d" % (price, mo)))
@@ -397,10 +399,14 @@ def calc_text(price, months):
             "📆 Oyiga: %s × %d oy\n"
             "➕ Ustama (oyiga %g%%): %s\n"
             "💰 Jami: %s\n\n"
-            "Boshqa muddatni ko'rish uchun pastdan tanlang 👇\n"
-            "Muddatli to'lov faqat MacBooklar uchun. Aniq shartlarni menejer tasdiqlaydi."
+            "📌 Shartlar:\n"
+            "• Muddat: eng kami %d oy, eng ko'pi %d oy.\n"
+            "• ⚠️ Oylik to'lov muddatida qilinmasa va oldindan ogohlantirilmasa, "
+            "MacBook bloklanadi.\n"
+            "• Muddatli to'lov faqat MacBooklar uchun.\n\n"
+            "Boshqa muddatni ko'rish uchun pastdan tanlang 👇"
             % (usd(price), months, p["down"], usd(down), usd(monthly), months,
-               p["pct"], usd(markup), usd(total)))
+               p["pct"], usd(markup), usd(total), p["min"], p["max"]))
 
 
 @dp.callback_query(F.data == "calc:start")
