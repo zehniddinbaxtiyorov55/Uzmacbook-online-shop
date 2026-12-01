@@ -59,7 +59,8 @@ INSTALL_TEXT = (
     "• Bo'lib to'lanadigan qism: $1000 + $360 = $1360\n"
     "• Oyiga: $1360 ÷ 3 ≈ $453\n"
     "• Umumiy: $2360\n\n"
-    "Har bir muddat uchun aniq oylik to'lovni \U0001F6CD Online do'kondan ko'rishingiz mumkin.")
+    "O'zingizga kerakli narx va muddat bo'yicha hisoblash uchun \U0001F9EE Nasiya kalkulator "
+    "tugmasini bosing \U0001F447")
 
 WARRANTY_TEXT = (
     "\U0001F6E1 Kafolat va savdo shartlari\n\n"
@@ -111,6 +112,7 @@ SERVICE_TEXT = os.environ.get("SERVICE_TEXT", "").strip() or (
 INFO_KEYS = ("install", "warranty", "service")
 
 cashback_pending = set()  # cashback uchun raqam kutilayotgan user_id lar
+calc_pending = set()      # nasiya kalkulatori uchun narx kutilayotgan user_id lar
 cashback_info = {}        # user_id -> oxirgi balans ma'lumoti ("Nega cashback yo'q?" uchun)
 
 CASHBACK_HOW = (
@@ -324,6 +326,7 @@ async def on_start(m: Message):
     if m.from_user:
         post_bot.reset(m.from_user.id)
         group_guard.reset(m.from_user.id)
+        calc_pending.discard(m.from_user.id)
     await m.answer(settings.get("welcome"), reply_markup=main_menu(m.from_user))
 
 
@@ -332,16 +335,117 @@ async def on_info(c: CallbackQuery):
     key = c.data.split(":", 1)[1]
     text = settings.get(key) if key in INFO_KEYS else None
     if text:
+        kb = install_kb() if key == "install" else back_kb()
         try:
-            await c.message.edit_text(text, reply_markup=back_kb())
+            await c.message.edit_text(text, reply_markup=kb)
         except Exception:
-            await c.message.answer(text, reply_markup=back_kb())
+            await c.message.answer(text, reply_markup=kb)
     await c.answer()
+
+
+# ---------- 🧮 Nasiya kalkulator (Muddatli to'lov ichida) ----------
+CALC_ASK = ("🧮 Nasiya kalkulator\n\n"
+            "Olmoqchi bo'lgan MacBookingiz narxini dollarda yozing.\n"
+            "Masalan: 1200")
+PRICE_MIN, PRICE_MAX = 100, 20000
+
+
+def install_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🧮 Nasiya kalkulator", callback_data="calc:start")],
+        [InlineKeyboardButton(text="⬅️ Menyu", callback_data="menu")]])
+
+
+def usd(x):
+    x = round(float(x), 2)
+    return "$%s" % (("{:,.0f}" if x == int(x) else "{:,.2f}").format(x).replace(",", " "))
+
+
+def parse_price(text):
+    t = (text or "").lower().replace("$", " ").replace("usd", " ").replace("dollar", " ")
+    t = re.sub(r"(?<=\d)[\s,'](?=\d{3}\b)", "", t.strip())  # "1 200", "1,200"
+    mm = re.search(r"\d+(?:[.,]\d+)?", t)
+    if not mm:
+        return None
+    return float(mm.group(0).replace(",", "."))
+
+
+def months_kb(price):
+    p = webapp.plan()
+    nums = list(range(p["min"], p["max"] + 1)) or [3]
+    rows, row = [], []
+    for mo in nums:
+        row.append(InlineKeyboardButton(text="%d oy" % mo, callback_data="calc:%g:%d" % (price, mo)))
+        if len(row) == 3:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton(text="✏️ Boshqa narx", callback_data="calc:start"),
+                 InlineKeyboardButton(text="⬅️ Menyu", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def calc_text(price, months):
+    p = webapp.plan()
+    down, monthly, total = webapp.plan_calc(price, months, p)
+    markup = total - price
+    return ("🧮 Nasiya hisobi\n\n"
+            "💻 MacBook narxi: %s\n"
+            "📅 Muddat: %d oy\n\n"
+            "💵 Oldindan to'lov (%g%%): %s\n"
+            "📆 Oyiga: %s × %d oy\n"
+            "➕ Ustama (oyiga %g%%): %s\n"
+            "💰 Jami: %s\n\n"
+            "Boshqa muddatni ko'rish uchun pastdan tanlang 👇\n"
+            "Muddatli to'lov faqat MacBooklar uchun. Aniq shartlarni menejer tasdiqlaydi."
+            % (usd(price), months, p["down"], usd(down), usd(monthly), months,
+               p["pct"], usd(markup), usd(total)))
+
+
+@dp.callback_query(F.data == "calc:start")
+async def on_calc_start(c: CallbackQuery):
+    calc_pending.add(c.from_user.id)
+    cashback_pending.discard(c.from_user.id)
+    await c.message.answer(CALC_ASK, reply_markup=back_kb())
+    await c.answer()
+
+
+@dp.callback_query(F.data.startswith("calc:"))
+async def on_calc_month(c: CallbackQuery):
+    try:
+        _, price, months = c.data.split(":")
+        price, months = float(price), int(months)
+    except ValueError:
+        await c.answer()
+        return
+    text = calc_text(price, months)
+    try:
+        await c.message.edit_text(text, reply_markup=months_kb(price))
+    except Exception:
+        await c.message.answer(text, reply_markup=months_kb(price))
+    await c.answer()
+
+
+@dp.message(F.text, F.func(lambda m: m.from_user is not None and m.from_user.id in calc_pending))
+async def on_calc_price(m: Message):
+    if m.text.startswith("/"):
+        calc_pending.discard(m.from_user.id)
+        await m.answer(settings.get("welcome"), reply_markup=main_menu(m.from_user))
+        return
+    price = parse_price(m.text)
+    if price is None or not PRICE_MIN <= price <= PRICE_MAX:
+        await m.answer("Narxni dollarda raqam bilan yozing, masalan: 1200", reply_markup=back_kb())
+        return
+    calc_pending.discard(m.from_user.id)
+    await m.answer("💻 Narx: %s\n\nNecha oyga bo'lib to'lamoqchisiz? 👇" % usd(price),
+                   reply_markup=months_kb(price))
 
 
 @dp.callback_query(F.data == "menu")
 async def on_menu(c: CallbackQuery):
     post_bot.reset(c.from_user.id)
+    calc_pending.discard(c.from_user.id)
     group_guard.reset(c.from_user.id)
     try:
         await c.message.edit_text(settings.get("welcome"), reply_markup=main_menu(c.from_user))
@@ -353,6 +457,7 @@ async def on_menu(c: CallbackQuery):
 @dp.callback_query(F.data == "cash:start")
 async def on_cash(c: CallbackQuery):
     cashback_pending.add(c.from_user.id)
+    calc_pending.discard(c.from_user.id)
     kb = ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text="📱 Raqamni yuborish", request_contact=True)]],
         resize_keyboard=True, one_time_keyboard=True)
