@@ -17,6 +17,8 @@ FIELDS = [
     ("not_bought", "💰 Cashback: hali xarid qilmagan mijoz", "text", "Raqami bazada topilmasa"),
     ("order_thanks", "Buyurtmadan keyin mijozga", "text", "Mini App orqali buyurtma bergan mijozga boradigan xabar boshi"),
     ("questions_contact", "✍️ Savollar uchun Telegram username", "str", "@ siz, masalan: sherxonjumayev"),
+    ("sub_channel", "📢 Majburiy obuna kanali", "str",
+     "Kanal @username (masalan uzmacbook). Bot kanalda admin bo'lishi shart. Bo'sh — obuna so'ralmaydi"),
     ("inst_down", "Boshlang'ich to'lov, %", "num", "Masalan 50"),
     ("inst_min", "Eng kam muddat, oy", "int", "Masalan 3"),
     ("inst_max", "Eng ko'p muddat, oy", "int", "Masalan 8"),

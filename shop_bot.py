@@ -2,7 +2,7 @@
 admin panel (admin.py), «📢 Kanalga post» (post_bot.py, faqat xodimlar uchun),
 «📣 Guruhga reklama berish» — guruh himoyasi (group_guard.py).
 Javob beruvchi AI bot (bot.py) dan alohida ishlaydi."""
-import asyncio, hashlib, logging, os, re
+import asyncio, hashlib, logging, os, re, time
 import aiohttp
 from aiohttp import web
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
@@ -291,9 +291,7 @@ def main_menu(user=None):
         InlineKeyboardButton(text="🔧 24/7 Servis", callback_data="info:service"),
         InlineKeyboardButton(text="💰 Cashbackim", callback_data="cash:start"),
     ])
-    rows.append([InlineKeyboardButton(
-        text="✍️ Savollar va takliflar",
-        url="https://t.me/%s" % (settings.get("questions_contact") or QUESTIONS_CONTACT).lstrip("@"))])
+    rows.append([InlineKeyboardButton(text="✍️ Savollar va takliflar", callback_data="ask:start")])
     for staff in (post_bot.menu_row(user), group_guard.menu_row(user)):
         if staff:
             rows.append(staff)
@@ -332,9 +330,119 @@ async def on_start(m: Message):
     await m.answer(settings.get("welcome"), reply_markup=main_menu(m.from_user))
 
 
+# ---------- 📢 Majburiy obuna (🛍 Online do'kondan boshqa hamma bo'limlar uchun) ----------
+SUB_OK = ("member", "administrator", "creator")
+sub_cache = {}  # user_id -> obuna tasdiqlangan vaqt
+
+
+def sub_channel():
+    ch = (settings.get("sub_channel") or os.environ.get("SUB_CHANNEL", "")
+          or db.get_setting("post.uzmacbook.channel") or "").strip()
+    if not ch:
+        return ""
+    if ch.lstrip("-").isdigit():
+        return ch
+    return "@" + ch.lstrip("@").split("/")[-1]
+
+
+def sub_url(ch):
+    return "https://t.me/%s" % ch.lstrip("@") if ch.startswith("@") else ""
+
+
+async def is_subscribed(uid):
+    ch = sub_channel()
+    if not ch:
+        return True
+    if time.time() - sub_cache.get(uid, 0) < 600:
+        return True
+    try:
+        mem = await bot.get_chat_member(ch, uid)
+    except Exception as e:
+        # Kanal noto'g'ri yoki bot admin emas — mijozni to'xtatib qo'ymaymiz
+        log.warning("BOT: obunani tekshirib bo'lmadi (%s): %s — bot kanalda adminmi?", ch, e)
+        return True
+    ok = mem.status in SUB_OK or (mem.status == "restricted" and getattr(mem, "is_member", False))
+    if ok:
+        sub_cache[uid] = time.time()
+    return ok
+
+
+def sub_kb(action):
+    rows = []
+    url = sub_url(sub_channel())
+    if url:
+        rows.append([InlineKeyboardButton(text="📢 Kanalga obuna bo'lish", url=url)])
+    rows.append([InlineKeyboardButton(text="✅ Obuna bo'ldim", callback_data="sub:" + action)])
+    rows.append([InlineKeyboardButton(text="⬅️ Menyu", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+SUB_TEXT = ("📢 Bu bo'limdan foydalanish uchun avval kanalimizga obuna bo'ling.\n\n"
+            "Kanalda yangi kelgan MacBooklar, narxlar va aksiyalar chiqib turadi.\n\n"
+            "Obuna bo'lgach, «✅ Obuna bo'ldim» tugmasini bosing 👇")
+
+
+async def gate(c: CallbackQuery, action):
+    """Obuna bo'lmagan bo'lsa, obuna so'raydi va False qaytaradi."""
+    if await is_subscribed(c.from_user.id):
+        return True
+    try:
+        await c.message.edit_text(SUB_TEXT, reply_markup=sub_kb(action))
+    except Exception:
+        await c.message.answer(SUB_TEXT, reply_markup=sub_kb(action))
+    await c.answer()
+    return False
+
+
+async def run_action(c: CallbackQuery, action):
+    if action.startswith("info:"):
+        await show_info(c, action.split(":", 1)[1])
+    elif action == "cash:start":
+        await start_cash(c)
+    elif action == "calc:start":
+        await start_calc(c)
+    elif action == "ask:start":
+        await show_ask(c)
+    else:
+        await c.answer()
+
+
+@dp.callback_query(F.data.startswith("sub:"))
+async def on_sub_check(c: CallbackQuery):
+    action = c.data.split(":", 1)[1]
+    sub_cache.pop(c.from_user.id, None)
+    if not await is_subscribed(c.from_user.id):
+        await c.answer("Hali obuna bo'lmagansiz. Avval kanalga obuna bo'ling 🙂", show_alert=True)
+        return
+    await run_action(c, action)
+
+
+@dp.callback_query(F.data == "ask:start")
+async def on_ask(c: CallbackQuery):
+    if await gate(c, "ask:start"):
+        await show_ask(c)
+
+
+async def show_ask(c: CallbackQuery):
+    user = (settings.get("questions_contact") or QUESTIONS_CONTACT).lstrip("@")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✍️ Menejerga yozish", url="https://t.me/%s" % user)],
+        [InlineKeyboardButton(text="⬅️ Menyu", callback_data="menu")]])
+    text = "✍️ Savol yoki taklifingiz bo'lsa, menejerimizga yozing — tez orada javob beradi."
+    try:
+        await c.message.edit_text(text, reply_markup=kb)
+    except Exception:
+        await c.message.answer(text, reply_markup=kb)
+    await c.answer()
+
+
 @dp.callback_query(F.data.startswith("info:"))
 async def on_info(c: CallbackQuery):
-    key = c.data.split(":", 1)[1]
+    if await gate(c, c.data):
+        await show_info(c, c.data.split(":", 1)[1])
+
+
+async def show_info(c: CallbackQuery, key):
     text = settings.get(key) if key in INFO_KEYS else None
     if text:
         kb = install_kb() if key == "install" else back_kb()
@@ -411,6 +519,11 @@ def calc_text(price, months):
 
 @dp.callback_query(F.data == "calc:start")
 async def on_calc_start(c: CallbackQuery):
+    if await gate(c, "calc:start"):
+        await start_calc(c)
+
+
+async def start_calc(c: CallbackQuery):
     calc_pending.add(c.from_user.id)
     cashback_pending.discard(c.from_user.id)
     await c.message.answer(CALC_ASK, reply_markup=back_kb())
@@ -462,6 +575,11 @@ async def on_menu(c: CallbackQuery):
 
 @dp.callback_query(F.data == "cash:start")
 async def on_cash(c: CallbackQuery):
+    if await gate(c, "cash:start"):
+        await start_cash(c)
+
+
+async def start_cash(c: CallbackQuery):
     cashback_pending.add(c.from_user.id)
     calc_pending.discard(c.from_user.id)
     kb = ReplyKeyboardMarkup(
