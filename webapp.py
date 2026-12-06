@@ -351,7 +351,7 @@ async def logo(_):
 
 
 INTRO_DIR = os.path.join(HERE, "static", "intro")
-INTRO_FILES = {"intro.js", "pacifico.woff2", "unbounded.woff2", "inter-800.woff2", "inter-600.woff2"}
+INTRO_FILES = {"intro.js", "ny.js", "pacifico.woff2", "unbounded.woff2", "inter-800.woff2", "inter-600.woff2"}
 
 
 async def intro_file(req):
