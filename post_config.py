@@ -66,7 +66,7 @@ WARRANTY_INTEL = "30 kun"      # Intel
 DEFAULT_KOMPLEKT = "Zaryadka!"
 # Partiya (Billz'dagi «Partiya» maydoni) -> teg. Tahrirlashda shu tugmalar chiqadi.
 PARTIYA = [("US", "#LLA"), ("UZ", "#UZ"), ("KR", "#KHA")]
-INSTALLMENT_DEFAULT = False    # yangi postda muddatli to'lov yoqilgan bo'lsinmi
+INSTALLMENT_DEFAULT = True     # yangi postda «Muddatli to'lov mavjud + Batafsil👈» o'zi turadi (xodim «Mavjud emas» qilishi mumkin)
 
 # ---------- «✏️ Tahrirlash» dagi tugmalar ----------
 # (tugmada ko'rinadigan nom, postga yoziladigan qiymat)
