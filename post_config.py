@@ -38,9 +38,12 @@ BRANDS = {
 TEXT = {
     "price_label": "Narxi:",
     "no_installment": "Muddatli tòlov yòq",
-    # {down} - oldindan to'lov %, {monthly} - oylik to'lov (eng uzun muddat bo'yicha), {months} - eng uzun muddat.
-    # Foizlar admin panel → Sozlamalar dagi "Muddatli to'lov" qiymatlaridan olinadi.
-    "installment": "Muddatli tòlov bor: {down}% oldindan, oyiga {monthly} dan",
+    # Muddatli to'lov bor bo'lsa postda 2 qator: "Muddatli to'lov mavjud" va "Batafsil👈".
+    # «Batafsil» — link: bosilsa botda «💳 Muddatli to'lov» shartlari ochiladi.
+    # (Xohlasangiz {down} - oldindan %, {monthly} - oylik to'lov, {months} - muddat qo'yish mumkin.)
+    "installment": "Muddatli to'lov mavjud",
+    "installment_more": "Batafsil",
+    "installment_more_icon": "👈",
     "services_prefix": "Qoshimcha - ",
     "services_word": "Xizmatlar",
     "contact_title": "Murojaat uchun:",
@@ -63,7 +66,7 @@ WARRANTY_INTEL = "30 kun"      # Intel
 DEFAULT_KOMPLEKT = "Zaryadka!"
 # Partiya (Billz'dagi «Partiya» maydoni) -> teg. Tahrirlashda shu tugmalar chiqadi.
 PARTIYA = [("US", "#LLA"), ("UZ", "#UZ"), ("KR", "#KHA")]
-INSTALLMENT_DEFAULT = False    # yangi postda muddatli to'lov yoqilgan bo'lsinmi
+INSTALLMENT_DEFAULT = True     # yangi postda «Muddatli to'lov mavjud + Batafsil👈» o'zi turadi (xodim «Mavjud emas» qilishi mumkin)
 
 # ---------- «✏️ Tahrirlash» dagi tugmalar ----------
 # (tugmada ko'rinadigan nom, postga yoziladigan qiymat)

@@ -14,6 +14,7 @@ import admin
 import db
 import group_guard
 import post_bot
+import post_format
 import report
 import settings
 import webapp
@@ -322,12 +323,25 @@ async def fetch_cashback(phone):
 
 
 @dp.message(CommandStart())
-async def on_start(m: Message):
+async def on_start(m: Message, command: CommandObject):
     if m.from_user:
         post_bot.reset(m.from_user.id)
         group_guard.reset(m.from_user.id)
         calc_pending.discard(m.from_user.id)
+    key = (command.args or "").strip()
+    if key in INFO_KEYS and m.from_user:
+        await start_info(m, key)
+        return
     await m.answer(settings.get("welcome"), reply_markup=main_menu(m.from_user))
+
+
+async def start_info(m: Message, key):
+    """Kanal postidagi «Batafsil» linki (t.me/<bot>?start=install) — botdagi «💳 Muddatli to'lov» tugmasi
+    bosilgandek: obuna tekshiriladi, keyin shartlar va «🧮 Nasiya kalkulator» tugmasi."""
+    if not await is_subscribed(m.from_user.id):
+        await m.answer(SUB_TEXT, reply_markup=sub_kb("info:" + key))
+        return
+    await m.answer(settings.get(key), reply_markup=install_kb() if key == "install" else back_kb())
 
 
 # ---------- 📢 Majburiy obuna (🛍 Online do'kondan boshqa hamma bo'limlar uchun) ----------
@@ -724,6 +738,10 @@ async def main():
     admin.setup(app, bot, main_menu)
     post_bot.setup(bot, billz_products, plan_fn=webapp.plan)
     group_guard.setup(bot)
+    try:
+        post_format.INSTALL_URL = "https://t.me/%s?start=install" % (await bot.get_me()).username
+    except Exception:
+        log.exception("BOT: bot username olinmadi — postdagi «Batafsil» linksiz bo'ladi")
     secret = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()[:32]
     if webapp.URL:
         SimpleRequestHandler(dispatcher=dp, bot=bot, secret_token=secret).register(
