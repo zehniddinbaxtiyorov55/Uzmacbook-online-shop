@@ -537,6 +537,9 @@ def default_plan():
 
 # Do'kon botida webapp.plan() ga ulanadi (admin panelda o'zgartirilgan foizlar shu yerga ham ta'sir qiladi)
 plan_fn = default_plan
+# Bot ishga tushganda to'ldiriladi: https://t.me/<bot>?start=install — postdagi «Muddatli to'lov» bosilsa,
+# botda «💳 Muddatli to'lov» bo'limi ochiladi.
+INSTALL_URL = ""
 
 
 def monthly(price, cur):
@@ -558,6 +561,18 @@ def installment_text(d):
         return cfg.TEXT["installment"].format(down="%g" % p["down"], monthly=fmt_money(monthly(price, cur), cur),
                                               months=int(p["max"]))
     return cfg.TEXT["no_installment"]
+
+
+def installment_lines(d):
+    """Muddatli to'lov bor: «Muddatli to'lov mavjud» + «Batafsil👈» (Batafsil — botdagi shartlarga link).
+    Yo'q: «(Muddatli tòlov yòq)»."""
+    if not (d.get("installment") and float(d.get("price") or 0) > 0):
+        return ["<b>(%s)</b>" % esc(cfg.TEXT["no_installment"])]
+    out = ["<b>%s</b>" % esc(installment_text(d))]
+    if INSTALL_URL:
+        out.append("<b>%s%s</b>" % (link(INSTALL_URL, cfg.TEXT.get("installment_more") or "Batafsil"),
+                                    esc(cfg.TEXT.get("installment_more_icon") or "")))
+    return out
 
 
 def icon(b, key):
@@ -624,7 +639,7 @@ def render(d, b, sold=False):
     else:
         p = esc(p)
     L.append("<b>%s</b> %s" % (esc(cfg.TEXT["price_label"]), p))
-    L.append("<b>(%s)</b>" % esc(installment_text(d)))
+    L += installment_lines(d)
     L.append("")
 
     if b.get("loc_text"):
