@@ -543,11 +543,11 @@ INSTALL_URL = ""
 
 
 def monthly(price, cur):
-    """Eng uzun muddat bo'yicha oylik to'lov: (narx - oldindan) + har oy narxning pct% i, oylarga bo'linadi."""
+    """Eng uzun muddat bo'yicha oylik to'lov: qolgan summa + uning har oy pct% i, oylarga bo'linadi."""
     p = plan_fn()
     n = max(1, int(p["max"]))
     down = math.ceil(price * p["down"] / 100)
-    m = ((price - down) + price * p["pct"] / 100 * n) / n
+    m = ((price - down) * (1 + p["pct"] / 100 * n)) / n
     if cur == "UZS":
         return math.ceil(m / 1000) * 1000
     return math.ceil(m)

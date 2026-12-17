@@ -22,7 +22,7 @@ FIELDS = [
     ("inst_down", "Boshlang'ich to'lov, %", "num", "Masalan 50"),
     ("inst_min", "Eng kam muddat, oy", "int", "Masalan 3"),
     ("inst_max", "Eng ko'p muddat, oy", "int", "Masalan 8"),
-    ("inst_pct", "Har oy ustama, % (to'liq narxdan)", "num", "Masalan 6"),
+    ("inst_pct", "Har oy ustama, % (qolgan summadan)", "num", "Masalan 6"),
     ("usd_rate_extra", "Dollar kursiga qo'shimcha, so'm", "num", "Banklar olish kursiga qo'shiladi. 0 — qo'shilmaydi"),
     ("usd_rate", "Zaxira dollar kursi, so'm", "num",
      "Kurs bank saytlaridan o'zi olinadi. Ular ochilmay qolsagina shu kurs ishlatiladi. Bo'sh — zaxira yo'q"),
