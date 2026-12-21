@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import time
+from datetime import date as Date, datetime, timedelta, timezone
 
 from aiogram import F, Router
 from aiogram.enums import ParseMode
@@ -176,6 +177,9 @@ class Draft:
         self.filt = {}         # ro'yxat filtri: nomi / chip / dyum
         self.fopts = []
         self.show_posted = False
+        self.keys = []         # qaysi kanal(lar)ga joylanadi
+        self.day = None        # vaqt tanlashda tanlangan kun (bugundan necha kun keyin)
+        self.resched = None    # rejalashtirilgan postning vaqtini o'zgartirish (scheduled_posts.id)
 
 
 drafts = {}
@@ -417,6 +421,9 @@ def home_text():
 
 def home_kb(user):
     rows = [[("🆕 Yangi post", "pm:new"), ("📋 Postlar", "pm:posts")]]
+    n = len(db.pending_scheduled())
+    if n:
+        rows.append([("⏰ Vaqtga qo'yilganlar (%d)" % n, "pm:sch")])
     if is_admin(user):
         rows.append([("⚙️ Sozlamalar", "pm:set"), ("👥 Ruxsatlar", "pm:acl")])
     rows.append([("⬅️ Menyu", "menu")])
@@ -454,9 +461,10 @@ async def show_list(chat_id, uid, header="", edit=None, typed=False):
     if typed and q and len(base) == 1:
         return await choose(chat_id, uid, base[0])
     posted = db.posted_product_ids()
+    sched = db.scheduled_product_ids()                  # vaqtga qo'yilganlar ham «chiqqan» hisoblanadi
     hide_posted = not q and not dr.show_posted          # qidirganda — hammasi chiqadi
-    pool = [x for x in base if not (hide_posted and x["id"] in posted)]
-    n_posted = sum(1 for x in base if x["id"] in posted)
+    pool = [x for x in base if not (hide_posted and (x["id"] in posted or x["id"] in sched))]
+    n_posted = sum(1 for x in base if x["id"] in posted or x["id"] in sched)
     f = dr.filt
     found = [x for x in pool if all(not f.get(k) or x.get(k) == f[k] for k in FILTER_LEVELS)]
     found.sort(key=lambda x: (not (q and x.get("serial", "").lower().endswith(q)),   # seriya oxiri mos kelsa — tepada
@@ -502,13 +510,15 @@ async def show_list(chat_id, uid, header="", edit=None, typed=False):
         lines.append("Hech narsa topilmadi. Filtrni tozalang yoki boshqacha yozib ko'ring.")
     if any(x["id"] in posted for x in chunk):
         lines.append("✅ — kanalga avval joylangan")
+    if any(x["id"] in sched and x["id"] not in posted for x in chunk):
+        lines.append("⏰ — vaqtga qo'yilgan")
     dup = {x["sku"] for x in chunk if stock.same_sku(x["sku"]) > 1}
     if dup:
         lines.append("⚠️ Bir xil artikul bir nechta tovarda bor: <code>%s</code>\n"
                      "Seriya raqami oxiri (…) bo'yicha to'g'risini tanlang." % esc(", ".join(sorted(dup))))
     rows = pairs(frow, 3)
     for i, x in enumerate(chunk):
-        label = ("✅ " if x["id"] in posted else "") + (x["sku"] or x["name"])[:34]
+        label = ("✅ " if x["id"] in posted else "⏰ " if x["id"] in sched else "") + (x["sku"] or x["name"])[:34]
         if x.get("serial"):
             label += " · …" + x["serial"][-4:]
         elif x["sku"] in dup:
@@ -603,6 +613,8 @@ def confirm_text(dr):
         lines.append("⚠️ Bu artikul Billz'da %d ta tovarda bor — seriya raqamini tekshiring" % n_same)
     if d["product_id"] in db.posted_product_ids():
         lines.append("ℹ️ Bu tovar kanalga avval joylangan")
+    for r in db.scheduled_for(d["product_id"]):
+        lines.append("⏰ Bu tovar %s ga vaqtga qo'yilgan" % when_text(r["run_at"]))
     miss = pf.missing(d)
     if miss:
         lines.append("⚠️ To'ldirilmagan: %s — «✏️ Tahrirlash» ni bosing" % ", ".join(miss))
@@ -1183,6 +1195,22 @@ async def on_text(m: Message):
             await save_setting(m, *sw)
         return
     dr = drafts.get(uid)
+    if dr and dr.awaiting == "when":
+        await safe_delete(m.chat.id, m.message_id)
+        if text == "-":
+            dr.awaiting = None
+            await safe_delete(m.chat.id, dr.prompt)
+            dr.prompt = None
+            return await day_view(m.chat.id, dr)
+        ts, err = parse_when(text, dr.day)
+        if err:
+            await m.answer("⚠️ " + err + "\nBekor qilish: «-»")
+            return
+        dr.awaiting = None
+        await safe_delete(m.chat.id, dr.prompt)
+        dr.prompt = None
+        await do_schedule(m.chat.id, m.from_user, dr, ts)
+        return
     if dr and dr.d and dr.awaiting and dr.awaiting != "media":
         field = dr.awaiting
         val, err = pf.parse_input(field, text, dr.d)
@@ -1548,19 +1576,13 @@ async def cb_confirm(cb: CallbackQuery):
     if not targets:
         who = "⚙️ Sozlamalar → 📢 Kanal" if is_admin(cb.from_user) else "adminga ayting"
         return await cb.answer("Kanal kiritilmagan: " + who, show_alert=True)
-    already = d["product_id"] in db.posted_product_ids()
-    if len(targets) == 1 and not already:
-        return await do_publish(cb, dr, targets)
-    lines = ["📢 <b>Qaysi kanalga?</b>" if len(targets) > 1 else "📢 <b>Joylashni tasdiqlang</b>"]
-    if already:
-        lines.append("⚠️ Bu tovar kanalga avval ham joylangan. Baribir joylaymi?")
-    if len(targets) == 1:
-        rows = [[("✅ Ha, joylash", "pm:pk:" + targets[0])]]
-    else:
-        rows = [[("📢 " + brand_cfg(k)["name"], "pm:pk:" + k)] for k in targets] + [[("📢 Hammasiga", "pm:pk:*")]]
-    rows.append([("⬅️ Orqaga", "pm:back")])
     await cb.answer()
-    await send_or_edit(cb.message.chat.id, dr.panel, "\n".join(lines), kb(rows))
+    if len(targets) == 1:
+        dr.keys = targets
+        return await when_view(cb.message.chat.id, dr)
+    rows = [[("📢 " + brand_cfg(k)["name"], "pm:pk:" + k)] for k in targets] + [[("📢 Hammasiga", "pm:pk:*")]]
+    rows.append([("⬅️ Orqaga", "pm:back")])
+    await send_or_edit(cb.message.chat.id, dr.panel, "📢 <b>Qaysi kanalga?</b>", kb(rows))
 
 
 @router.callback_query(F.data.startswith("pm:pk:"))
@@ -1569,7 +1591,46 @@ async def cb_publish_to(cb: CallbackQuery):
     if not dr or not dr.d:
         return
     k = cb.data[6:]
-    await do_publish(cb, dr, publish_targets() if k == "*" else [k])
+    dr.keys = publish_targets() if k == "*" else [k]
+    await cb.answer()
+    await when_view(cb.message.chat.id, dr)
+
+
+@router.callback_query(F.data == "pm:now")
+async def cb_publish_now(cb: CallbackQuery):
+    dr = await draft_of(cb)
+    if not dr or not dr.d:
+        return
+    await do_publish(cb, dr, dr.keys or publish_targets())
+
+
+async def publish_core(d, media, keys, author_id):
+    """Kanal(lar)ga joylaydi, kuzatuvga qo'shadi, rasmlarni Mini App'ga qo'yadi.
+    Qaytaradi: (natija qatorlari, kamida bittasi joylandimi)."""
+    x = stock.find(d["product_id"])
+    billz_price = x["price"] if x else d.get("price")
+    results = []
+    for key in keys:
+        b = brand_cfg(key)
+        data = dict(d, brand=key)
+        try:
+            ids, chat_id = await send_post(str(b["channel"]).strip(), media, render(data, b))
+        except Exception as e:
+            log.exception("POST: joylashda xato")
+            results.append("❌ %s: <code>%s</code>" % (esc(b["name"]), esc(str(e)[:200])))
+            continue
+        link = await post_link(chat_id, ids[0])
+        db.add_channel_post(data["product_id"], data["sku"], key, chat_id, ids[0], link, data,
+                            billz_price, author_id)
+        results.append("✅ %s: %s" % (esc(b["name"]), link or "joylandi"))
+    ok = any(r.startswith("✅") for r in results)
+    if ok:
+        n = await save_item_photos(d["product_id"], media)
+        if n > 0:
+            results.append("🖼 Mini App'ga %d ta rasm qo'yildi" % n)
+        elif n < 0:
+            results.append("⚠️ Rasmlarni Mini App'ga qo'yib bo'lmadi")
+    return results, ok
 
 
 async def do_publish(cb, dr, keys):
@@ -1578,29 +1639,9 @@ async def do_publish(cb, dr, keys):
     dr.busy = True
     await cb.answer("Joylanyapti...")
     try:
-        x = stock.find(dr.d["product_id"])
-        billz_price = x["price"] if x else dr.d.get("price")
-        results = []
-        for key in keys:
-            b = brand_cfg(key)
-            data = dict(dr.d, brand=key)
-            try:
-                ids, chat_id = await send_post(str(b["channel"]).strip(), dr.media, render(data, b))
-            except Exception as e:
-                log.exception("POST: joylashda xato")
-                results.append("❌ %s: <code>%s</code>" % (esc(b["name"]), esc(str(e)[:200])))
-                continue
-            link = await post_link(chat_id, ids[0])
-            db.add_channel_post(data["product_id"], data["sku"], key, chat_id, ids[0], link, data,
-                                billz_price, cb.from_user.id)
-            results.append("✅ %s: %s" % (esc(b["name"]), link or "joylandi"))
-        if any(r.startswith("✅") for r in results):
+        results, ok = await publish_core(dr.d, dr.media, keys, cb.from_user.id)
+        if ok:
             drafts.pop(cb.from_user.id, None)
-            n = await save_item_photos(dr.d["product_id"], dr.media)
-            if n > 0:
-                results.append("🖼 Mini App'ga %d ta rasm qo'yildi" % n)
-            elif n < 0:
-                results.append("⚠️ Rasmlarni Mini App'ga qo'yib bo'lmadi")
             await send_or_edit(cb.message.chat.id, cb.message.message_id,
                                "🎉 <b>Kanalga joylandi</b>\n" + "\n".join(results) +
                                "\n\nBillz'da sotilsa, postdagi narx ustidan o'zi chiziladi.",
@@ -1632,6 +1673,321 @@ async def save_item_photos(pid, media):
     except Exception:
         log.exception("POST: rasmlarni Mini App'ga qo'yib bo'lmadi")
         return -1
+
+
+# ---------- Vaqtga qo'yish ----------
+TZ = timezone(timedelta(seconds=db.TZ_SHIFT))          # Toshkent (UTC+5, yozgi vaqt yo'q)
+OYLAR = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr",
+         "noyabr", "dekabr"]
+KUNLAR = ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"]
+SLOT_HOURS = range(8, 23)          # tayyor tugmalar: 08:00 ... 22:00
+DAYS_AHEAD = 7                     # kun tugmalari: bugun + 7 kun
+MIN_AHEAD = 60                     # eng kami 1 daqiqa keyin
+MAX_DAYS = 30                      # eng ko'pi 30 kun oldinga
+SCHED_CHECK = 30                   # vaqti kelganini necha soniyada bir tekshiradi
+
+
+def today():
+    return datetime.now(TZ).date()
+
+
+def ts_of(day, hh, mm):
+    return int(datetime(day.year, day.month, day.day, hh, mm, tzinfo=TZ).timestamp())
+
+
+def day_label(day):
+    off = (day - today()).days
+    if off == 0:
+        return "bugun"
+    if off == 1:
+        return "ertaga"
+    return "%d-%s, %s" % (day.day, OYLAR[day.month - 1], KUNLAR[day.weekday()])
+
+
+def when_text(ts):
+    dt = datetime.fromtimestamp(ts, TZ)
+    return "%s, soat %02d:%02d" % (day_label(dt.date()), dt.hour, dt.minute)
+
+
+def parse_when(text, day_off=None):
+    """«18:30», «18.30», «18», «ertaga 18:00», «23.12 18:30», «23.12.2026 18:30» -> (unix vaqt, xato)."""
+    t = " " + text.lower().replace("soat", " ").strip() + " "
+    off = day_off
+    for word, n in (("indinga", 2), ("ertaga", 1), ("bugun", 0)):
+        if word in t:
+            off, t = n, t.replace(word, " ")
+    t = t.strip()
+    m = re.search(r"(\d{1,2})(?:[:.](\d{2}))?$", t)
+    if not m:
+        return None, "Vaqtni shunday yozing: 18:30 yoki 23.12 18:30"
+    hh, mm = int(m.group(1)), int(m.group(2) or 0)
+    if hh > 23 or mm > 59:
+        return None, "Bunday vaqt yo'q: %02d:%02d" % (hh, mm)
+    rest = t[:m.start()].strip()
+    day = None
+    if rest:
+        dm = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})(?:[./-](\d{2,4}))?", rest)
+        if not dm:
+            return None, "Sanani shunday yozing: 23.12 18:30"
+        dd, mo, yy = int(dm.group(1)), int(dm.group(2)), dm.group(3)
+        year = (int(yy) + (2000 if len(yy) == 2 else 0)) if yy else today().year
+        try:
+            day = Date(year, mo, dd)
+        except ValueError:
+            return None, "Bunday sana yo'q: %s" % rest
+        if not yy and day < today():
+            day = Date(year + 1, mo, dd)
+    elif off is not None:
+        day = today() + timedelta(days=off)
+    else:                                   # faqat soat: bugun, o'tib ketgan bo'lsa — ertaga
+        day = today()
+        if ts_of(day, hh, mm) <= time.time() + MIN_AHEAD:
+            day += timedelta(days=1)
+    ts = ts_of(day, hh, mm)
+    if ts <= time.time() + MIN_AHEAD:
+        return None, "Bu vaqt o'tib ketgan: %s" % when_text(ts)
+    if ts > time.time() + MAX_DAYS * 86400:
+        return None, "%d kundan uzoqqa qo'yib bo'lmaydi" % MAX_DAYS
+    return ts, None
+
+
+async def when_view(chat_id, dr):
+    d = dr.d
+    names = ", ".join(brand_cfg(k)["name"] for k in dr.keys)
+    lines = ["🚀 <b>Qachon joylaymiz?</b>", "📢 Kanal: %s" % esc(names)]
+    if d["product_id"] in db.posted_product_ids():
+        lines.append("⚠️ Bu tovar kanalga avval ham joylangan.")
+    for r in db.scheduled_for(d["product_id"]):
+        lines.append("⚠️ Bu tovar %s ga vaqtga qo'yilgan." % when_text(r["run_at"]))
+    rows = [[("🚀 Hozir joylash", "pm:now")], [("⏰ Vaqtini belgilash", "pm:when")], [("⬅️ Orqaga", "pm:back")]]
+    dr.panel = await send_or_edit(chat_id, dr.panel, "\n".join(lines), kb(rows))
+
+
+async def day_view(chat_id, dr):
+    head = "⏰ <b>Qaysi kuni joylaymiz?</b>"
+    if dr.resched:
+        r = db.get_scheduled(dr.resched)
+        if r:
+            head = "🕒 <b>Yangi vaqt</b> — <code>%s</code>\nHozir: %s\n\nQaysi kuni?" % (
+                esc(r["sku"] or "?"), when_text(r["run_at"]))
+    btns = []
+    for off in range(DAYS_AHEAD + 1):
+        day = today() + timedelta(days=off)
+        label = ("Bugun", "Ertaga")[off] if off < 2 else "%d-%s · %s" % (
+            day.day, OYLAR[day.month - 1][:3], KUNLAR[day.weekday()][:4])
+        btns.append((label, "pm:wd:%d" % off))
+    rows = pairs(btns, 2)
+    rows += [[("✍️ Qo'lda yozish (masalan 23.12 18:30)", "pm:wm")], [("⬅️ Orqaga", "pm:wb")]]
+    dr.panel = await send_or_edit(chat_id, dr.panel, head, kb(rows))
+
+
+async def hour_view(chat_id, dr, off):
+    day = today() + timedelta(days=off)
+    slots = [h for h in SLOT_HOURS if ts_of(day, h, 0) > time.time() + MIN_AHEAD]
+    lines = ["⏰ <b>%s</b> — soat nechada joylaymiz?" % day_label(day).capitalize()]
+    if not slots:
+        lines.append("Bu kun uchun tayyor vaqtlar o'tib ketgan — «✍️ Boshqa vaqt» ni bosing.")
+    rows = pairs([("%02d:00" % h, "pm:wt:%d:%02d00" % (off, h)) for h in slots], 4)
+    rows += [[("✍️ Boshqa vaqt (masalan 18:30)", "pm:wm:%d" % off)], [("⬅️ Orqaga", "pm:when")]]
+    dr.panel = await send_or_edit(chat_id, dr.panel, "\n".join(lines), kb(rows))
+
+
+async def do_schedule(chat_id, user, dr, ts):
+    after = kb([[("⏰ Vaqtga qo'yilganlar", "pm:sch")], [(HOME_BTN, "pm:home")]])
+    drafts.pop(user.id, None)
+    if dr.resched:
+        r = db.get_scheduled(dr.resched)
+        if not r or r["status"] != "pending":
+            text = "Bu post endi kutilmayapti (joylangan yoki bekor qilingan)."
+        else:
+            db.update_scheduled(r["id"], run_at=ts)
+            text = "🕒 <b>Vaqti o'zgardi</b>\n<code>%s</code> → %s" % (esc(r["sku"] or "?"), when_text(ts))
+        await send_or_edit(chat_id, dr.panel, text, after)
+        return
+    d = dr.d
+    db.add_scheduled(d["product_id"], d.get("sku"), dr.keys or publish_targets(), d, dr.media, ts, user.id)
+    log.info("POST: %s vaqtga qo'ydi: %s -> %s", user.id, d.get("sku"), when_text(ts))
+    names = ", ".join(brand_cfg(k)["name"] for k in (dr.keys or publish_targets()))
+    await send_or_edit(chat_id, dr.panel,
+                       "⏰ <b>Vaqtga qo'yildi</b>\n\n💻 %s\nArtikul: <code>%s</code>\n📢 %s\n🗓 %s\n\n"
+                       "Vaqti kelganda bot postni o'zi joylaydi va sizga xabar beradi. "
+                       "Tovar shu orada Billz'da sotilib ketsa — joylanmaydi."
+                       % (esc(pf.title_text(d)), esc(d.get("sku") or "—"), esc(names), when_text(ts)), after)
+
+
+@router.callback_query(F.data == "pm:when")
+async def cb_when(cb: CallbackQuery):
+    dr = await draft_of(cb)
+    if not dr:
+        return
+    dr.awaiting = None
+    await cb.answer()
+    await day_view(cb.message.chat.id, dr)
+
+
+@router.callback_query(F.data == "pm:wb")
+async def cb_when_back(cb: CallbackQuery):
+    dr = await draft_of(cb)
+    if not dr:
+        return
+    await cb.answer()
+    if dr.resched:
+        drafts.pop(cb.from_user.id, None)
+        return await sched_view(cb.message.chat.id, cb.message.message_id)
+    if dr.d:
+        await when_view(cb.message.chat.id, dr)
+
+
+@router.callback_query(F.data.startswith("pm:wd:"))
+async def cb_when_day(cb: CallbackQuery):
+    dr = await draft_of(cb)
+    if not dr:
+        return
+    await cb.answer()
+    dr.day = int(cb.data[6:])
+    await hour_view(cb.message.chat.id, dr, dr.day)
+
+
+@router.callback_query(F.data.startswith("pm:wt:"))
+async def cb_when_time(cb: CallbackQuery):
+    dr = await draft_of(cb)
+    if not dr:
+        return
+    off, hhmm = cb.data[6:].split(":")
+    ts = ts_of(today() + timedelta(days=int(off)), int(hhmm[:2]), int(hhmm[2:]))
+    if ts <= time.time() + MIN_AHEAD:
+        await cb.answer("Bu vaqt o'tib ketdi, boshqasini tanlang", show_alert=True)
+        return await hour_view(cb.message.chat.id, dr, int(off))
+    await cb.answer("⏰ " + when_text(ts))
+    await do_schedule(cb.message.chat.id, cb.from_user, dr, ts)
+
+
+@router.callback_query(F.data.startswith("pm:wm"))
+async def cb_when_manual(cb: CallbackQuery):
+    dr = await draft_of(cb)
+    if not dr:
+        return
+    await cb.answer()
+    dr.day = int(cb.data[6:]) if cb.data.startswith("pm:wm:") else None
+    dr.awaiting = "when"
+    await safe_delete(cb.message.chat.id, dr.prompt)
+    hint = ("%s uchun soatni yozing: <code>18:30</code>" % day_label(today() + timedelta(days=dr.day)).capitalize()
+            if dr.day is not None else
+            "Vaqtni yozing: <code>18:30</code> (bugun), <code>ertaga 10:00</code> yoki <code>23.12 18:30</code>")
+    m = await send(cb.message.chat.id, "✍️ " + hint + "\n\nBekor qilish: «-»")
+    dr.prompt = m.message_id
+
+
+async def sched_view(chat_id, msg_id=None):
+    rows_db = db.pending_scheduled()
+    if not rows_db:
+        return await send_or_edit(chat_id, msg_id, "⏰ Vaqtga qo'yilgan post yo'q.", kb([[("⬅️ Orqaga", "pm:home")]]))
+    lines = ["⏰ <b>Vaqtga qo'yilgan postlar</b>", ""]
+    rows = []
+    for i, r in enumerate(rows_db[:10], 1):
+        d = json.loads(r["data"] or "{}")
+        price = pf.fmt_money(d.get("price") or 0, d.get("currency") or "USD")
+        lines.append("%d. 🗓 <b>%s</b>\n     %s · <code>%s</code> · %s" % (
+            i, when_text(r["run_at"]), esc(pf.title_text(d)), esc(r["sku"] or "?"), price))
+        rows.append([("🚀 %d hozir" % i, "pm:sn:%d" % r["id"]), ("🕒 %d vaqt" % i, "pm:sr:%d" % r["id"]),
+                     ("❌ %d" % i, "pm:sx:%d" % r["id"])])
+    if len(rows_db) > 10:
+        lines.append("… yana %d ta" % (len(rows_db) - 10))
+    lines += ["", "🚀 — hozir joylash · 🕒 — vaqtini o'zgartirish · ❌ — bekor qilish"]
+    rows.append([("⬅️ Orqaga", "pm:home")])
+    return await send_or_edit(chat_id, msg_id, "\n".join(lines), kb(rows))
+
+
+@router.callback_query(F.data == "pm:sch")
+async def cb_sched(cb: CallbackQuery):
+    if not await staff_cb(cb):
+        return
+    await cb.answer()
+    await sched_view(cb.message.chat.id, cb.message.message_id)
+
+
+@router.callback_query(F.data.startswith("pm:sn:") | F.data.startswith("pm:sx:") | F.data.startswith("pm:sr:"))
+async def cb_sched_item(cb: CallbackQuery):
+    if not await staff_cb(cb):
+        return
+    act, sid = cb.data[3:5], int(cb.data[6:])
+    r = db.get_scheduled(sid)
+    if not r or r["status"] != "pending":
+        await cb.answer("Bu post endi kutilmayapti", show_alert=True)
+        return await sched_view(cb.message.chat.id, cb.message.message_id)
+    if act == "sx":
+        db.update_scheduled(sid, status="cancelled", result="bekor qildi: %s" % cb.from_user.id)
+        await cb.answer("❌ Bekor qilindi", show_alert=True)
+        return await sched_view(cb.message.chat.id, cb.message.message_id)
+    if act == "sn":
+        await cb.answer("Joylanyapti...")
+        await run_scheduled(r)
+        return await sched_view(cb.message.chat.id, cb.message.message_id)
+    cur = drafts.get(cb.from_user.id)
+    if cur and cur.d:
+        return await cb.answer("Avval ochiq postni tugating yoki «❌ Bekor qilish» ni bosing.", show_alert=True)
+    dr = drafts[cb.from_user.id] = Draft()
+    dr.resched, dr.panel = sid, cb.message.message_id
+    await cb.answer()
+    await day_view(cb.message.chat.id, dr)
+
+
+async def run_scheduled(r):
+    """Vaqti kelgan postni joylaydi. Tovar Billz'da sotilib ketgan bo'lsa — joylamaydi."""
+    if not db.claim_scheduled(r["id"]):
+        return False
+    sid, author = r["id"], r["author_id"]
+    sku, when = esc(r["sku"] or "?"), when_text(r["run_at"])
+    try:
+        d = json.loads(r["data"] or "{}")
+        media = json.loads(r["media"] or "[]")
+        live = publish_targets()
+        keys = [k for k in json.loads(r["brands"] or "[]") if k in live]
+        if not keys or not media:
+            db.update_scheduled(sid, status="failed", result="kanal yoki rasm yo'q")
+            await notify("❌ <code>%s</code> (%s) joylanmadi: kanal sozlamasi yoki rasm topilmadi." % (sku, when),
+                         [author])
+            return False
+        x, checked, prev = None, False, stock.last_count
+        try:
+            items = await stock.products(force=True)                 # joylashdan oldin — Billz'dan yangisi
+            if items and not (prev and len(items) < prev * 0.3):     # Billz to'liq javob berdi
+                checked = True
+                x = next((i for i in items if i["id"] == d.get("product_id")), None)
+        except Exception:
+            log.exception("POST: vaqtga qo'yilgan post — Billz tekshirilmadi, baribir joylanadi")
+        if checked and x is None:
+            db.update_scheduled(sid, status="skipped", result="tovar sotilgan")
+            await notify("⚠️ <code>%s</code> Billz'da sotilib ketgan — %s ga qo'yilgan post joylanmadi." % (sku, when),
+                         [author])
+            return False
+        if x and cfg.AUTO_PRICE and x["price"] > 0:                  # narx o'zgargan bo'lsa — yangisi bilan
+            d.update(price=x["price"], old_price=x["old_price"], currency=x["currency"])
+        results, ok = await publish_core(d, media, keys, author)
+        db.update_scheduled(sid, status="done" if ok else "failed", result=re.sub(r"<[^>]+>", "", "\n".join(results)))
+        late = int(time.time()) - int(r["run_at"])
+        note = ("\n⚠️ Bot ishlamay turgani uchun %d daqiqa kechikib joylandi." % (late // 60)
+                if ok and late > 300 else "")
+        head = "⏰ <b>Vaqtga qo'yilgan post joylandi</b>" if ok else "❌ <b>Vaqtga qo'yilgan post joylanmadi</b>"
+        await notify("%s\n<code>%s</code> · %s\n%s%s" % (head, sku, when, "\n".join(results), note), [author])
+        log.info("POST: vaqtga qo'yilgan %s (%s) — %s", r["sku"], when, "joylandi" if ok else "xato")
+        return ok
+    except Exception:
+        log.exception("POST: vaqtga qo'yilgan postni joylashda xato")
+        db.update_scheduled(sid, status="failed", result="xato")
+        await notify("❌ <code>%s</code> (%s) joylanmadi — xato. Qaytadan joylang." % (sku, when), [author])
+        return False
+
+
+async def sched_loop():
+    await asyncio.sleep(15)
+    while True:
+        try:
+            for r in db.due_scheduled(time.time()):
+                await run_scheduled(r)
+        except Exception:
+            log.exception("POST: vaqtga qo'yilganlarni tekshirishda xato")
+        await asyncio.sleep(SCHED_CHECK)
 
 
 # ---------- Sotilganini kuzatish ----------
@@ -1708,5 +2064,7 @@ def setup(bot_obj, fetch, plan_fn=None, shop_id=""):
 
 def start():
     asyncio.create_task(sync_loop())
+    db.unstick_scheduled()
+    asyncio.create_task(sched_loop())
     ids, names = admin_tokens()
     log.info("POST: «Kanalga post» yoqildi. Admin: %s", ", ".join(["@" + n for n in names] + [str(i) for i in ids]))

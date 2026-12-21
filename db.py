@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS channel_posts(
   product_id TEXT, sku TEXT, brand TEXT, chat_id INTEGER, msg_id INTEGER, link TEXT DEFAULT '',
   data TEXT, billz_price REAL DEFAULT 0, status TEXT DEFAULT 'active', miss INTEGER DEFAULT 0,
   author_id INTEGER DEFAULT 0, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS scheduled_posts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id TEXT, sku TEXT, brands TEXT, data TEXT, media TEXT,
+  run_at INTEGER, status TEXT DEFAULT 'pending', result TEXT DEFAULT '',
+  author_id INTEGER DEFAULT 0, created_at INTEGER);
+CREATE INDEX IF NOT EXISTS scheduled_run ON scheduled_posts(status, run_at);
 """
 
 STATUSES = ("new", "contacted", "sold", "cancelled")
@@ -307,6 +313,53 @@ def recent_channel_posts(n=15):
 def posted_product_ids():
     return {r["product_id"] for r in q(
         "SELECT DISTINCT product_id FROM channel_posts WHERE status IN ('active', 'sold')")}
+
+
+# ---------- Vaqtga qo'yilgan postlar (post_bot.py) ----------
+# status: pending — kutilmoqda, running — joylanyapti, done — joylandi, failed — xato,
+#         skipped — tovar sotilib ketgan, cancelled — bekor qilindi
+def add_scheduled(product_id, sku, brands, data, media, run_at, author_id):
+    return run("""INSERT INTO scheduled_posts(product_id, sku, brands, data, media, run_at, author_id, created_at)
+                  VALUES(?,?,?,?,?,?,?,?)""",
+               (product_id, sku, json.dumps(list(brands)), json.dumps(data, ensure_ascii=False),
+                json.dumps([list(m) for m in media]), int(run_at), author_id, now()))
+
+
+def get_scheduled(sid):
+    return one("SELECT * FROM scheduled_posts WHERE id=?", (sid,))
+
+
+def pending_scheduled():
+    return q("SELECT * FROM scheduled_posts WHERE status='pending' ORDER BY run_at, id")
+
+
+def due_scheduled(ts):
+    return q("SELECT * FROM scheduled_posts WHERE status='pending' AND run_at<=? ORDER BY run_at, id", (int(ts),))
+
+
+def scheduled_for(product_id):
+    return q("SELECT * FROM scheduled_posts WHERE status='pending' AND product_id=? ORDER BY run_at", (product_id,))
+
+
+def scheduled_product_ids():
+    return {r["product_id"] for r in q("SELECT DISTINCT product_id FROM scheduled_posts WHERE status='pending'")}
+
+
+def claim_scheduled(sid):
+    """pending -> running (ikki marta joylanmasligi uchun). True — shu chaqiruv oldi."""
+    with _lock:
+        cur = conn().execute("UPDATE scheduled_posts SET status='running' WHERE id=? AND status='pending'", (sid,))
+        return cur.rowcount == 1
+
+
+def update_scheduled(sid, **kw):
+    cols = ", ".join("%s=?" % k for k in kw)
+    run("UPDATE scheduled_posts SET %s WHERE id=?" % cols, list(kw.values()) + [sid])
+
+
+def unstick_scheduled():
+    """Bot joylash paytida to'xtab qolgan bo'lsa — qayta navbatga."""
+    run("UPDATE scheduled_posts SET status='pending' WHERE status='running'")
 
 
 def user_by_username(username):

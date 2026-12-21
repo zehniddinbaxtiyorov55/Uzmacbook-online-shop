@@ -54,6 +54,14 @@ Botda `/start` → **📢 Kanalga post** tugmasi faqat admin va ruxsat berilganl
 - Billz maydonlarini tekshirish: `/maydon 0164`.
 - Kod: `post_bot.py` (tugmalar va oqim), `post_format.py` (post matni), `post_config.py` (matnlar, variantlar).
 
+### ⏰ Postni vaqtga qo'yish
+
+Post tayyor bo'lgach **✅ Tasdiqlash** → **🚀 Hozir joylash** yoki **⏰ Vaqtini belgilash**:
+- Kun: Bugun, Ertaga yoki keyingi 6 kun → soat (08:00–22:00) yoki **✍️ Qo'lda yozish**: `18:30`, `ertaga 10:00`, `23.12 18:30`.
+- Vaqti kelganda bot postni o'zi joylaydi va xodimga xabar beradi. Joylashdan oldin Billz tekshiriladi: tovar sotilgan bo'lsa — joylanmaydi, narx o'zgargan bo'lsa — yangi narx bilan chiqadi.
+- **⏰ Vaqtga qo'yilganlar** (post bo'limi menyusida): 🚀 hozir joylash, 🕒 vaqtini o'zgartirish, ❌ bekor qilish.
+- Vaqt Toshkent bo'yicha. Eng ko'pi 30 kun oldinga. Bot o'chib turgan bo'lsa — qayta ishga tushganda kechikib joylaydi va buni xabarda yozadi.
+
 ## 📣 Guruhga reklama berish (guruh himoyasi)
 
 Botni guruhga qo'shing va **admin** qiling («Xabarlarni o'chirish» va «Foydalanuvchilarni bloklash» huquqlari bilan). Bot adminga xabar yuboradi — **🛡 Himoyani yoqish** ni bosing.
